@@ -7,8 +7,6 @@ from std_srvs.srv import Trigger
 
 import random
 
-from .reset_planner import ResetPlanner
-
 class TrialManager(Node):
     def __init__(self):
         super().__init__("trial_manager")

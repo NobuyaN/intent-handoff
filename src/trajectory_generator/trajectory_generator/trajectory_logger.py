@@ -1,139 +1,139 @@
-import rclpy
-from rclpy.node import Node
-from rclpy.time import Time
-
-from tf2_ros import Buffer, TransformListener
-
-from experiment_interfaces.msg import TrialState
 
 import csv
+import time
 from datetime import datetime
 from pathlib import Path
+
+import rclpy
+from rclpy.node import Node
+from sensor_msgs.msg import JointState
+from experiment_interfaces.msg import TrialState
+
+
+JOINT_NAMES = [f"joint{i}" for i in range(1, 8)]
+
 
 class TrajectoryLogger(Node):
     def __init__(self):
         super().__init__("trajectory_logger")
-        self.get_logger().info("Trajectory logger initialized")
 
-        self.tf_buffer = Buffer()
         self.is_recording = False
         self.file = None
         self.writer = None
+        self.start_time = None
+        self.sample_count = 0
 
-        self.tf_listener = TransformListener(
-            self.tf_buffer,
-            self
-        )
-
+        # Listen for experiment state changes
         self.trial_sub = self.create_subscription(
             TrialState,
             "/trial_state",
             self.state_callback,
             10
         )
-        
-        self.timer = self.create_timer(
-            0.05,
-            self.log_pose
+
+        # Record actual xArm7 joint positions
+        self.joint_sub = self.create_subscription(
+            JointState,
+            "/joint_states",
+            self.joint_callback,
+            10
         )
+
+        self.get_logger().info("xArm7 trajectory logger initialized")
 
     def start_new_csv(self, trial_id, target_label):
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        
-        data_dir = Path.home() / "intent_handoff_ws" / "data"
-        data_dir.mkdir(parents=True, exist_ok=True)
-        filename = f"trial_{trial_id:03d}_{target_label}_{timestamp}.csv"
-        file_dir = data_dir / filename
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
 
-        self.get_logger().info(
-            f"Saving trajectory to: {file_dir}"
-        )
+        data_dir = Path.home() / "intent-handoff" / "data"
+        data_dir.mkdir(parents=True, exist_ok=True)
+
+        filename = f"trial_{trial_id:03d}_{target_label}_{timestamp}.csv"
+        file_path = data_dir / filename
 
         self.file = open(
-            file_dir, 
-            "w", 
-            newline = "", 
-            encoding = "utf-8"
+            file_path,
+            "w",
+            newline="",
+            encoding="utf-8"
         )
 
         self.writer = csv.writer(self.file)
 
         self.writer.writerow([
             "time_s",
-            "x",
-            "y",
-            "z"
+            *JOINT_NAMES
         ])
 
+        self.start_time = time.monotonic()
+        self.sample_count = 0
+        self.is_recording = True
+
+        self.get_logger().info(f"Recording started: {file_path}")
+
+    def stop_recording(self):
+        self.is_recording = False
+
+        if self.file is not None:
+            self.file.close()
+            self.file = None
+            self.writer = None
+
+        self.get_logger().info(
+            f"Recording stopped. Saved {self.sample_count} samples"
+        )
 
     def state_callback(self, msg):
+        # Start recording when teleoperation begins
         if msg.state == "TELEOP" and not self.is_recording:
             self.start_new_csv(msg.trial_id, msg.target_label)
-            self.start_time = self.get_clock().now()
-            self.is_recording = True
 
-            self.get_logger().info("Recording started")
-        elif msg.state == "COMPLETE" and self.is_recording:
-            self.is_recording = False
+        # Stop when teleoperation ends or an error occurs
+        elif msg.state != "TELEOP" and self.is_recording:
+            self.stop_recording()
 
-            if self.file is not None:
-                self.file.close()
-                self.file = None
-                self.writer = None
-
-            self.get_logger().info("Recording stopped")
-            
-
-    def log_pose(self):
-        if not self.is_recording or self.writer is None:
+    def joint_callback(self, msg):
+        if not self.is_recording:
             return
-        
-        try:
-            transform = self.tf_buffer.lookup_transform(
-                "g_base",
-                "joint6_flange",
-                Time()
-            )
 
-            x = transform.transform.translation.x
-            y = transform.transform.translation.y
-            z = transform.transform.translation.z
+        # Match joint values by name, not message order
+        positions = dict(zip(msg.name, msg.position))
 
-            self.get_logger().info(
-                f"{x:.3f}, {y:.3f}, {z:.3f}",
-            )
+        if not all(name in positions for name in JOINT_NAMES):
+            return
 
-            elapsed_time = (
-                self.get_clock().now() - self.start_time
-            ).nanoseconds / 1e9
+        elapsed_time = time.monotonic() - self.start_time
 
-            self.writer.writerow([
-                elapsed_time, 
-                x, 
-                y, 
-                z
-            ])
+        joint_angles = [
+            positions[name]
+            for name in JOINT_NAMES
+        ]
 
-        except Exception as e:
-            self.get_logger().warning(
-                f"Could not record pose: {e}"
-            )
+        self.writer.writerow([
+            elapsed_time,
+            *joint_angles
+        ])
+
+        self.sample_count += 1
+        self.file.flush()
 
 
 def main(args=None):
     rclpy.init(args=args)
-
     node = TrajectoryLogger()
 
     try:
         rclpy.spin(node)
+
     except KeyboardInterrupt:
         pass
+
     finally:
-        if node.file is not None:
-            node.file.close()
+        if node.is_recording:
+            node.stop_recording()
+
         node.destroy_node()
         rclpy.shutdown()
+
 
 if __name__ == "__main__":
     main()

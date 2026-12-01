@@ -20,27 +20,24 @@ class TrialManager(Node):
 
         self.reset_planner = reset_planner
 
-        # Run reset separately so ROS service callbacks remain responsive
         self.worker = ThreadPoolExecutor(max_workers=1)
         self.reset_future = None
         self.servo_future = None
         self.servo_deadline = None
         self.servo_success_state = None
 
-        # Experiment information
         self.state = "IDLE"
         self.trial_id = 0
         self.target_label = ""
         self.target_labels = ["red", "green", "blue"]
         self.selected_pose = None
+        self.teleop_start_time = None
 
-        # Servo pause/resume
         self.servo_client = self.create_client(
             SetBool,
             "/servo_server/pause_servo"
         )
 
-        # Experiment services
         self.start_service = self.create_service(
             Trigger,
             "/start_trial",
@@ -59,33 +56,27 @@ class TrialManager(Node):
             self.reset_trial_callback
         )
 
-        # Detect operator movement
         self.twist_sub = self.create_subscription(
             TwistStamped,
-            "/teleop_twist",
+            "/servo_server/delta_twist_cmds",
             self.twist_callback,
             10
         )
 
-        # Publish experiment state
         self.state_pub = self.create_publisher(
             TrialState,
             "/trial_state",
             10
         )
 
-        # Monitor asynchronous operations
         self.timer = self.create_timer(
-            0.2,
+            0.05,
             self.poll_operations
         )
 
         self.publish_state()
         self.get_logger().info("Trial manager initialized: IDLE")
 
-    # --------------------------------------------------
-    # State management
-    # --------------------------------------------------
 
     def publish_state(self):
         msg = TrialState()
@@ -100,9 +91,6 @@ class TrialManager(Node):
         self.publish_state()
         self.get_logger().info(f"State: {new_state}")
 
-    # --------------------------------------------------
-    # Detect teleoperation
-    # --------------------------------------------------
 
     def twist_callback(self, msg):
         twist = msg.twist
@@ -120,11 +108,9 @@ class TrialManager(Node):
         )
 
         if self.state == "ARMED" and moving:
+            self.teleop_start_time = time.monotonic()
             self.set_state("TELEOP")
 
-    # --------------------------------------------------
-    # Servo control
-    # --------------------------------------------------
 
     def request_servo_pause(self, pause, success_state):
         if self.servo_future is not None:
@@ -136,15 +122,13 @@ class TrialManager(Node):
         request = SetBool.Request()
         request.data = pause
 
+        # send pause request from "pause" argument to /servo_server/pause_servo
         self.servo_future = self.servo_client.call_async(request)
         self.servo_deadline = time.monotonic() + 5.0
         self.servo_success_state = success_state
 
         return True
 
-    # --------------------------------------------------
-    # Reset robot
-    # --------------------------------------------------
 
     def reset_trial_callback(self, request, response):
         if self.state not in ("IDLE", "COMPLETE", "RESET_READY"):
@@ -159,7 +143,6 @@ class TrialManager(Node):
             response.message = "Another operation is in progress"
             return response
 
-        # Randomly choose starting position 1, 2, or 3
         self.selected_pose = random.randint(1, 3)
 
         self.get_logger().info(
@@ -189,9 +172,6 @@ class TrialManager(Node):
 
         return response
 
-    # --------------------------------------------------
-    # Start trial
-    # --------------------------------------------------
 
     def start_trial_callback(self, request, response):
         if self.state != "RESET_READY":
@@ -218,9 +198,6 @@ class TrialManager(Node):
 
         return response
 
-    # --------------------------------------------------
-    # Stop trial
-    # --------------------------------------------------
 
     def stop_trial_callback(self, request, response):
         if self.state not in ("ARMED", "TELEOP"):
@@ -245,17 +222,28 @@ class TrialManager(Node):
 
         return response
 
-    # --------------------------------------------------
-    # Monitor reset and Servo operations
-    # --------------------------------------------------
 
     def poll_operations(self):
+        if self.state == "TELEOP" and self.teleop_start_time is not None:
 
-        # Check whether physical reset finished
-        if (
-            self.reset_future is not None
-            and self.reset_future.done()
-        ):
+            elapsed = time.monotonic() - self.teleop_start_time
+
+            if elapsed >= 100.0:
+                self.teleop_start_time = None
+
+                if self.request_servo_pause(True, "COMPLETE"):
+                    self.get_logger().info(
+                        f"3-second limit reached ({elapsed:.2f})"
+                    )
+
+                    self.set_state("STOPPING")
+                else:
+                    self.get_logger().error(
+                        "Automatic Servo pause request failed"
+                    )
+                    self.set_state("ERROR")
+
+        if (self.reset_future is not None and self.reset_future.done()):
             future = self.reset_future
             self.reset_future = None
 
@@ -267,13 +255,11 @@ class TrialManager(Node):
                         "Physical reset was not executed"
                     )
 
-                # ResetPlanner already verifies final joint angles
                 self.get_logger().info(
                     f"Robot successfully reset to pose "
                     f"{self.selected_pose}"
                 )
 
-                # Servo remains paused after reset
                 self.set_state("RESET_READY")
 
             except Exception as error:
@@ -281,10 +267,8 @@ class TrialManager(Node):
                     f"Reset failed: {error}"
                 )
 
-                # Do not automatically resume Servo
                 self.set_state("ERROR")
 
-        # Check Servo operation
         if self.servo_future is None:
             return
 
@@ -303,7 +287,6 @@ class TrialManager(Node):
                     raise RuntimeError(result.message)
 
                 if next_state == "ARMED":
-                    # Begin a new trial
                     self.trial_id += 1
 
                     self.target_label = random.choice(
@@ -335,16 +318,9 @@ class TrialManager(Node):
             self.set_state("ERROR")
 
 
-# --------------------------------------------------
-# Main
-# --------------------------------------------------
-
 def main(args=None):
     rclpy.init(args=args)
 
-    # Separate ROS nodes:
-    # ResetPlanner spins itself in the worker thread.
-    # TrialManager is handled by its own executor.
     planner = ResetPlanner()
     manager = TrialManager(planner)
 
@@ -360,9 +336,6 @@ def main(args=None):
     finally:
         executor.shutdown()
 
-        # Do not destroy planner while reset is running.
-        # If execution is active, this may block until the
-        # operation or its confirmation finishes.
         manager.worker.shutdown(wait=True)
 
         manager.destroy_node()
