@@ -228,7 +228,7 @@ class TrialManager(Node):
 
             elapsed = time.monotonic() - self.teleop_start_time
 
-            if elapsed >= 100.0:
+            if elapsed >= 3.0:
                 self.teleop_start_time = None
 
                 if self.request_servo_pause(True, "COMPLETE"):
