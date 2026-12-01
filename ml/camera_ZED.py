@@ -193,7 +193,7 @@ def main():
                     cv2.imshow(f"{name} mask", mask)
 
                     cv2.namedWindow(f"{name} mask", cv2.WINDOW_NORMAL)
-                    cv2.resizeWindow(f"{name} mask", 320, 180)
+                    cv2.resizeWindow(f"{name} mask", 350, 200)
                 contours, _ = cv2.findContours(
                     mask,
                     cv2.RETR_EXTERNAL,
@@ -265,7 +265,7 @@ def main():
                     target_pub.publish(msg)
             
             cv2.namedWindow("Ball Detection", cv2.WINDOW_NORMAL)
-            cv2.resizeWindow("Ball Detection", 640, 360)
+            cv2.resizeWindow("Ball Detection", 720, 400)
 
             cv2.imshow("Ball Detection", zoomed_frame)
 
