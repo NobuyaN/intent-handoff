@@ -5,6 +5,9 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+import rclpy
+from geometry_msgs.msg import PoseArray, Pose 
+
 # find CAMERA_INDEX: v4l2-ctl --list-devices
 # supported resolutions: v4l2-ctl -d /dev/video0 --list-formats-ext
 
@@ -124,6 +127,14 @@ def main():
                      image_points_px=[], robot_points_m=[])
     calibration = load_calibration(args.calibration) if args.calibration else None
 
+    rclpy.init()
+    node = rclpy.create_node("zed_ball_detector")
+
+    target_pub = node.create_publisher(
+        PoseArray,
+        "/target_position",
+        10
+    )
 
     cap = cv2.VideoCapture(args.camera_index, cv2.CAP_V4L2)
 
@@ -220,6 +231,36 @@ def main():
                         label += f" HSV={hsv_value}"
                 draw_label(zoomed_frame, label, (10, 55 + index * 28))
 
+            if calibration:
+                poses = []
+
+                for color in ("Red", "Green", "Blue"):
+                    pixel = detections.get(color)
+
+                    if pixel is None:
+                        break
+
+                    xy = robot_xy(*pixel, calibration)
+
+                    if xy is None:
+                        break
+
+                    pose = Pose()
+                    pose.position.x = float(xy[0])
+                    pose.position.y = float(xy[1])
+                    pose.orientation.w = 1.0
+
+                    poses.append(pose)
+
+                # Only publish when all 3 balls are detected
+                if len(poses) == 3:
+                    msg = PoseArray()
+                    msg.header.frame_id = "link_base"
+                    msg.header.stamp = node.get_clock().now().to_msg()
+                    msg.poses = poses
+
+                    target_pub.publish(msg)
+
             cv2.imshow("Ball Detection", zoomed_frame)
 
             key = cv2.waitKey(1) & 0xFF
@@ -257,6 +298,8 @@ def main():
                 print(f"Saved {args.collect_calibration}")
                 break
     finally:
+        node.destroy_node()
+        rclpy.shutdown()
         cap.release()
         cv2.destroyAllWindows()
 
