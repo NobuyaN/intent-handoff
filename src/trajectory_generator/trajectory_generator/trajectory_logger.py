@@ -8,9 +8,18 @@ import rclpy
 from rclpy.node import Node
 from sensor_msgs.msg import JointState
 from experiment_interfaces.msg import TrialState
+from geometry_msgs.msg import PoseArray
+
+import math
 
 
 JOINT_NAMES = [f"joint{i}" for i in range(1, 8)]
+
+BALL_COLUMNS = [
+    "red_x", "red_y",
+    "green_x", "green_y",
+    "blue_x", "blue_y"
+]
 
 
 class TrajectoryLogger(Node):
@@ -22,6 +31,10 @@ class TrajectoryLogger(Node):
         self.writer = None
         self.start_time = None
         self.sample_count = 0
+
+        self.latest_targets = None
+        self.target_received_time = None
+        self.frozen_targets = None
 
         # Listen for experiment state changes
         self.trial_sub = self.create_subscription(
@@ -36,6 +49,13 @@ class TrajectoryLogger(Node):
             JointState,
             "/joint_states",
             self.joint_callback,
+            10
+        )
+
+        self.target_sub = self.create_subscription(
+            PoseArray,
+            "/target_position",
+            self.target_callback,
             10
         )
 
@@ -61,8 +81,12 @@ class TrajectoryLogger(Node):
 
         self.writer.writerow([
             "time_s",
-            *JOINT_NAMES
+            *JOINT_NAMES,
+            *BALL_COLUMNS,
+            "target_label"
         ])
+
+        self.target_label = target_label
 
         self.start_time = time.monotonic()
         self.sample_count = 0
@@ -72,6 +96,7 @@ class TrajectoryLogger(Node):
 
     def stop_recording(self):
         self.is_recording = False
+        self.frozen_targets = None
 
         if self.file is not None:
             self.file.close()
@@ -83,11 +108,23 @@ class TrajectoryLogger(Node):
         )
 
     def state_callback(self, msg):
-        # Start recording when teleoperation begins
         if msg.state == "TELEOP" and not self.is_recording:
+
+            # Check whether ball positions are available and fresh
+            if (
+                self.latest_targets is None
+                or self.target_received_time is None
+                or time.monotonic() - self.target_received_time > 1.0
+            ):
+                self.get_logger().error("Missing or stale ball positions. Recording skipped.")
+                return
+
+            # Freeze the ball positions for this trial
+            self.frozen_targets = self.latest_targets
+
+            # Start recording
             self.start_new_csv(msg.trial_id, msg.target_label)
 
-        # Stop when teleoperation ends or an error occurs
         elif msg.state != "TELEOP" and self.is_recording:
             self.stop_recording()
 
@@ -110,11 +147,35 @@ class TrajectoryLogger(Node):
 
         self.writer.writerow([
             elapsed_time,
-            *joint_angles
+            *joint_angles,
+            *self.frozen_targets,
+            self.target_label
         ])
 
         self.sample_count += 1
         self.file.flush()
+
+
+    def target_callback(self, msg):
+        if msg.header.frame_id != "link_base":
+            return
+
+        if len(msg.poses) != 3:
+            return
+
+        coordinates = []
+
+        for pose in msg.poses:
+            x = float(pose.position.x)
+            y = float(pose.position.y)
+
+            if not math.isfinite(x) or not math.isfinite(y):
+                return
+
+            coordinates.extend([x, y])
+
+        self.latest_targets = tuple(coordinates)
+        self.target_received_time = time.monotonic()
 
 
 def main(args=None):
