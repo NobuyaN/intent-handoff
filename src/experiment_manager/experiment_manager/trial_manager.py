@@ -32,6 +32,10 @@ class TrialManager(Node):
         self.target_labels = ["red", "green", "blue"]
         self.selected_pose = None
         self.teleop_start_time = None
+        self.auto_stop_seconds = self.declare_parameter(
+            "auto_stop_seconds", 3.0
+        ).value
+    
 
         self.servo_client = self.create_client(
             SetBool,
@@ -228,7 +232,7 @@ class TrialManager(Node):
 
             elapsed = time.monotonic() - self.teleop_start_time
 
-            if elapsed >= 3.0:
+            if self.auto_stop_seconds > 0 and elapsed >= self.auto_stop_seconds:
                 self.teleop_start_time = None
 
                 if self.request_servo_pause(True, "COMPLETE"):
