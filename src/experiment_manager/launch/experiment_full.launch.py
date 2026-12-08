@@ -78,9 +78,11 @@ def generate_launch_description():
     # 6. Start TrialManager in a separate terminal
     trial_manager = ExecuteProcess(
         cmd=[
-            "xterm", "-T", "TrialManager",
+            "xterm", "-fa", "Monospace", "-fs", "18",
+            "-T", "TrialManager",
             "-e", "ros2", "run",
-            "experiment_manager", "trial_manager"
+            "experiment_manager", "trial_manager",
+            "--ros-args", "-p", "auto_stop_seconds:=0.0"
         ],
         output="screen"
     )
