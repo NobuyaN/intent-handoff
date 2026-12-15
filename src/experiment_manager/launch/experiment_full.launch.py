@@ -41,6 +41,8 @@ def generate_launch_description():
         until ros2 service list | grep -qx /servo_server/pause_servo; do sleep 1; done
         ros2 service call /servo_server/pause_servo std_srvs/srv/SetBool '{{data: true}}'
 
+        ros2 param set /servo_server moveit_servo.scale.linear 0.08
+
         until ros2 service list | grep -qx /controller_manager/list_controllers; do sleep 1; done
 
         if ! ros2 control list_controllers | grep -q 'xarm7_traj_controller.*active'; then
@@ -68,7 +70,7 @@ def generate_launch_description():
     camera = ExecuteProcess(
         cmd=[
             "python3", str(repo / "ml/camera_ZED.py"),
-            "--camera-index", "0",
+            "--camera-index", "10",
             "--calibration", str(repo / "ml/ball_calibration.json"),
             "--zoom", "1"
         ],
