@@ -12,7 +12,7 @@ from geometry_msgs.msg import PoseArray, Pose
 # supported resolutions: v4l2-ctl -d /dev/video0 --list-formats-ext
 
 CAMERA_INDEX = 0
-MIN_BALL_AREA = 80  # Original pixels: approximately the old 400 at 2x zoom.
+MIN_BALL_AREA = 30  # Original pixels: approximately the old 400 at 2x zoom.
 ZOOM = 2.0
 TEXT_BLUE = (255, 0, 0)  # OpenCV draws in BGR order.
 
@@ -49,14 +49,14 @@ def makeMask(hsv, lower, upper):
 
 colors = {
     "Red": [
-        (np.array([0, 100, 100]), np.array([8, 255, 255])),
+        (np.array([0, 100, 60]), np.array([8, 255, 255])),
         (np.array([172, 100, 100]), np.array([179, 255, 255]))
     ],
     "Green": [
         (np.array([30, 180, 100]), np.array([60, 255, 255]))
     ],
     "Blue": [
-        (np.array([100, 200, 70]), np.array([140, 255, 255]))
+        (np.array([90, 180, 50]), np.array([140, 255, 255]))
     ]
 }
 
@@ -179,6 +179,27 @@ def main():
 
             hsv = cv2.cvtColor(cropped, cv2.COLOR_BGR2HSV)
 
+            # Mask out everything outside the calibrated workspace
+            table_mask = None
+
+            if calibration:
+                table_mask = np.zeros((h, w), dtype=np.uint8)
+
+                cv2.fillConvexPoly(
+                    table_mask,
+                    calibration[2].astype(np.int32),
+                    255
+                )
+
+                table_mask = cv2.erode(
+                    table_mask,
+                    np.ones((21, 21), dtype=np.uint8),
+                    anchor=(20, 0),
+                    iterations=1
+                )
+
+                table_mask = table_mask[y1:y1 + crop_h, x1:x1 + crop_w]
+
             title = "link_base XY [m]" if calibration else "UNCALIBRATED: left-image (u,v) [px]"
             draw_label(zoomed_frame, title, (10, 25))
             detections = {}
@@ -188,6 +209,9 @@ def main():
 
                 for lower, upper in bound:
                     mask = cv2.bitwise_or(mask, cv2.inRange(hsv, lower, upper))
+
+                if table_mask is not None:
+                    mask = cv2.bitwise_and(mask, table_mask)
 
                 if args.show_masks:
                     cv2.imshow(f"{name} mask", mask)
