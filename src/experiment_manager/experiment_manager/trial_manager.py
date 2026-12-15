@@ -2,6 +2,7 @@
 import random
 import time
 from concurrent.futures import ThreadPoolExecutor
+import threading
 
 import rclpy
 from rclpy.executors import SingleThreadedExecutor
@@ -10,6 +11,8 @@ from rclpy.node import Node
 from geometry_msgs.msg import TwistStamped
 from experiment_interfaces.msg import TrialState
 from std_srvs.srv import SetBool, Trigger
+
+from sensor_msgs.msg import Joy
 
 from .reset_planner import ResetPlanner
 
@@ -35,7 +38,17 @@ class TrialManager(Node):
         self.auto_stop_seconds = self.declare_parameter(
             "auto_stop_seconds", 3.0
         ).value
-    
+
+        self.reset_confirm_event = threading.Event()
+        self.awaiting_reset_confirm = False
+        self.last_buttons = [0] * 11
+
+        self.joy_sub = self.create_subscription(
+            Joy,
+            "/joy",
+            self.joy_callback,
+            10
+        )
 
         self.servo_client = self.create_client(
             SetBool,
@@ -89,6 +102,7 @@ class TrialManager(Node):
         msg.target_label = self.target_label
 
         self.state_pub.publish(msg)
+
 
     def set_state(self, new_state):
         self.state = new_state
@@ -165,7 +179,8 @@ class TrialManager(Node):
         self.reset_future = self.worker.submit(
             self.reset_planner.reset,
             self.selected_pose,
-            True
+            True,
+            confirm_execution=self.confirm_reset
         )
 
         response.success = True
@@ -225,6 +240,42 @@ class TrialManager(Node):
         )
 
         return response
+    
+
+    def confirm_reset(self, pose_id):
+        self.reset_confirm_event.clear()
+        self.awaiting_reset_confirm = True
+
+        self.get_logger().info(
+            f"Review Pose {pose_id} in RViz. "
+            "Press R3 to EXECUTE reset."
+        )
+
+        try:
+            return self.reset_confirm_event.wait(timeout=60.0)
+        finally:
+            self.awaiting_reset_confirm = False
+
+
+    def joy_callback(self, msg):
+        if len(msg.buttons) < 11:
+            return
+
+        l3 = msg.buttons[9] and not self.last_buttons[9]
+        r3 = msg.buttons[10] and not self.last_buttons[10]
+        self.last_buttons = list(msg.buttons)
+
+        if r3 and self.state == "RESETTING" and self.awaiting_reset_confirm:
+            self.reset_confirm_event.set()
+
+        elif l3 and self.state in ("IDLE", "COMPLETE", "RESET_READY"):
+            self.reset_trial_callback(Trigger.Request(), Trigger.Response())
+
+        elif r3 and self.state == "RESET_READY":
+            self.start_trial_callback(Trigger.Request(), Trigger.Response())
+
+        elif r3 and self.state in ("ARMED", "TELEOP"):
+            self.stop_trial_callback(Trigger.Request(), Trigger.Response())
 
 
     def poll_operations(self):
