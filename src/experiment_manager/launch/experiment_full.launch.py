@@ -70,7 +70,7 @@ def generate_launch_description():
     camera = ExecuteProcess(
         cmd=[
             "python3", str(repo / "ml/camera_ZED.py"),
-            "--camera-index", "10",
+            "--camera-index", "4",
             "--calibration", str(repo / "ml/ball_calibration.json"),
             "--zoom", "1"
         ],
