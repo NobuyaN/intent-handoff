@@ -36,7 +36,7 @@ def generate_launch_description():
 
     # 3. Prepare Servo, controller, and collision table
     setup_commands = f"""
-        set -e
+        set -ex
 
         until ros2 service list | grep -qx /servo_server/pause_servo; do sleep 1; done
         ros2 service call /servo_server/pause_servo std_srvs/srv/SetBool '{{data: true}}'
