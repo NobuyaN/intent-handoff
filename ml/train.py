@@ -87,7 +87,8 @@ def main():
 
     model = IntentLSTM(
         input_size=input_size,
-        hidden_size=32
+        hidden_size=16,
+        dropout=0.3
     ).to(device)
 
     optimizer = torch.optim.AdamW(
@@ -102,7 +103,7 @@ def main():
     patience = 15
     wait = 0
 
-    output = Path("checkpoints_v2")
+    output = Path("checkpoints_v2_regularized")
     output.mkdir(exist_ok=True)
     checkpoint = output / (
         f"lstm_{args.mode}_{args.seconds:.1f}s.pt"
@@ -155,7 +156,8 @@ def main():
                 "mode": args.mode,
                 "seconds": args.seconds,
                 "input_size": input_size,
-                "hidden_size": 32,
+                "hidden_size": 16,
+                "dropout": 0.3,
                 "mean": mean.cpu(),
                 "std": std.cpu(),
                 "labels": LABELS
