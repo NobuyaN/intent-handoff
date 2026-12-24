@@ -15,7 +15,7 @@ LABELS = ("red", "green", "blue")
 # Model B: 26 features
 FEATURE_COUNTS = {"basic": 12, "full": 26}
 
-DATA_DIR = Path(__file__).resolve().parents[1] / "data" / "splits"
+DATA_DIR = Path(__file__).resolve().parents[1] / "data" / "splits_v2"
 
 
 class IntentDataset(Dataset):
@@ -174,7 +174,7 @@ if __name__ == "__main__":
 
     for split in ("train", "val", "test"):
         for mode in ("basic", "full"):
-            for seconds in (2.0, 2.5, 3.0):
+            for seconds in (2.0, 2.5, 3.0, 4.0, 5.0, 6.0):
 
                 dataset = IntentDataset(
                     DATA_DIR / split,

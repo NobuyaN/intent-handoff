@@ -1,4 +1,3 @@
-
 import argparse
 from pathlib import Path
 
@@ -42,7 +41,7 @@ def main():
     parser.add_argument(
         "--seconds",
         type=float,
-        choices=[2.0, 2.5, 3.0],
+        choices=[2.0, 2.5, 3.0, 4.0, 5.0, 6.0],
         default=3.0
     )
     parser.add_argument("--epochs", type=int, default=100)
@@ -103,7 +102,7 @@ def main():
     patience = 15
     wait = 0
 
-    output = Path("checkpoints")
+    output = Path("checkpoints_v2")
     output.mkdir(exist_ok=True)
     checkpoint = output / (
         f"lstm_{args.mode}_{args.seconds:.1f}s.pt"

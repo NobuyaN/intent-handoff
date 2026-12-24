@@ -15,7 +15,7 @@ from classical_baseline import extract_features
 from compare_baseline import geometric_predictions
 
 
-SECONDS = (2.0, 2.5, 3.0)
+SECONDS = (2.0, 2.5, 3.0, 4.0, 5.0, 6.0)
 MODES = ("basic", "full")
 SEED = 42
 
@@ -167,7 +167,7 @@ def main():
     print(f"Accuracy std: {best[4]:.1%}")
     print(f"Mean loss: {best[5]:.4f}")
 
-    print("\nUsed: 112 train + validation trials")
+    print("\nUsed: 225 train + validation trials")
     print("Test trials: NOT USED")
 
 
