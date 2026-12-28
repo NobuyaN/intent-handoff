@@ -37,9 +37,15 @@ class LivePredictor(Node):
 
         super().__init__("live_intent_predictor")
 
-        self.active = False
         self.in_teleop = False
+        self.active = False
+        self.window_closed = False
+        self.pause_confirmed = False
+
+        self.trial_id = None
+        self.trial_start = None
         self.start_time = None
+        self.confirm_time = None
         self.last_index = -1
 
         self.latest_balls = None
@@ -85,8 +91,12 @@ class LivePredictor(Node):
         )
 
         self.get_logger().info(
-            "Live predictor ready. Waiting for TELEOP."
+            "Handoff predictor ready"
         )
+
+    # =====================================
+    # BALL POSITIONS
+    # =====================================
 
     def ball_callback(self, msg):
 
@@ -111,6 +121,10 @@ class LivePredictor(Node):
         self.latest_balls = balls
         self.ball_time = time.monotonic()
 
+    # =====================================
+    # TRIAL STATE
+    # =====================================
+
     def state_callback(self, msg):
 
         if msg.state == "TELEOP":
@@ -128,7 +142,11 @@ class LivePredictor(Node):
                 self.get_logger().error(
                     "Missing or stale ball coordinates"
                 )
+                self.active = False
                 return
+
+            self.trial_id = msg.trial_id
+            self.trial_start = time.monotonic()
 
             self.frozen_balls = [
                 ball.copy()
@@ -137,31 +155,61 @@ class LivePredictor(Node):
 
             self.samples = []
             self.start_time = None
+            self.confirm_time = None
             self.last_index = -1
+
             self.active = True
+            self.window_closed = False
+            self.pause_confirmed = False
 
             self.get_logger().info(
-                "Collecting 5-second trajectory"
+                "Collecting partial trajectory"
+            )
+
+            return
+
+        self.in_teleop = False
+
+        if not self.active:
+            return
+
+        if msg.trial_id != self.trial_id:
+            self.active = False
+            return
+
+        if msg.state == "STOPPING":
+
+            self.window_closed = True
+
+            self.get_logger().info(
+                "Observation finished. Waiting for Servo pause."
+            )
+
+        elif msg.state == "COMPLETE":
+
+            self.window_closed = True
+            self.pause_confirmed = True
+            self.confirm_time = time.monotonic()
+
+            self.get_logger().info(
+                "Servo pause acknowledged"
             )
 
         else:
 
-            self.in_teleop = False
+            self.active = False
 
-            if self.active:
-                if (
-                    self.start_time is None
-                    or time.monotonic() - self.start_time < SECONDS
-                ):
-                    self.active = False
+            self.get_logger().warn(
+                f"Prediction cancelled: {msg.state}"
+            )
 
-                    self.get_logger().warn(
-                        "Trial ended before observation completed"
-                    )
+    # =====================================
+    # COLLECT JOINT STATES AND COMPUTE FK
+    # =====================================
 
     def joint_callback(self, msg):
 
-        if not self.active:
+        if not self.active or self.window_closed:
             return
 
         joints = dict(
@@ -169,8 +217,7 @@ class LivePredictor(Node):
         )
 
         if not all(
-            name in joints
-            for name in JOINT_NAMES
+            name in joints for name in JOINT_NAMES
         ):
             return
 
@@ -182,6 +229,7 @@ class LivePredictor(Node):
         elapsed = now - self.start_time
 
         if elapsed > SECONDS:
+            self.window_closed = True
             return
 
         index = int(elapsed * HZ)
@@ -203,8 +251,7 @@ class LivePredictor(Node):
         )
 
         request.robot_state.joint_state.position = [
-            joints[name]
-            for name in JOINT_NAMES
+            joints[name] for name in JOINT_NAMES
         ]
 
         future = self.fk_client.call_async(request)
@@ -213,19 +260,25 @@ class LivePredictor(Node):
             (elapsed, future)
         )
 
+    # =====================================
+    # WAIT FOR STOP CONFIRMATION
+    # =====================================
+
     def check_window(self):
 
         if not self.active:
             return
 
-        if self.start_time is None:
-            return
+        if not self.pause_confirmed:
 
-        elapsed = (
-            time.monotonic() - self.start_time
-        )
+            if time.monotonic() - self.trial_start > 12.0:
 
-        if elapsed < SECONDS:
+                self.active = False
+
+                self.get_logger().error(
+                    "No confirmed Servo pause. Prediction cancelled."
+                )
+
             return
 
         pending = any(
@@ -235,13 +288,13 @@ class LivePredictor(Node):
 
         if pending:
 
-            if elapsed < SECONDS + 1.0:
+            if time.monotonic() - self.confirm_time < 1.0:
                 return
 
             self.active = False
 
             self.get_logger().error(
-                "FK responses timed out"
+                "FK requests timed out"
             )
 
             return
@@ -255,6 +308,7 @@ class LivePredictor(Node):
 
             try:
                 response = future.result()
+
             except Exception:
                 continue
 
@@ -284,28 +338,41 @@ class LivePredictor(Node):
             timestamps.append(t)
             positions.append(xyz)
 
+        if len(timestamps) < 80:
+
+            self.get_logger().error(
+                "Insufficient trajectory samples"
+            )
+
+            return
+
+        duration = timestamps[-1] - timestamps[0]
+
+        self.get_logger().info(
+            f"Collected {len(positions)} samples "
+            f"| Duration: {duration:.3f}s"
+        )
+
         payload = {
             "timestamps": timestamps,
             "positions": positions,
             "balls": self.frozen_balls
         }
 
-        self.get_logger().info(
-            f"Collected {len(positions)} FK samples"
-        )
-
         threading.Thread(
             target=self.run_prediction,
-            args=(payload,),
+            args=(payload, self.trial_id),
             daemon=True
         ).start()
 
-    def run_prediction(self, payload):
+    # =====================================
+    # RUN ML IN PYTHON 3.11 ENVIRONMENT
+    # =====================================
+
+    def run_prediction(self, payload, trial_id):
 
         env = os.environ.copy()
 
-        # Prevent Python 3.12 ROS libraries from interfering
-        # with the Python 3.11 virtual environment
         env.pop("PYTHONPATH", None)
         env.pop("PYTHONHOME", None)
 
@@ -324,12 +391,16 @@ class LivePredictor(Node):
             )
 
             if result.returncode == 0:
+
+                print(f"\nTrial: {trial_id}")
                 print(result.stdout, flush=True)
 
             else:
+
                 print(result.stderr, flush=True)
 
         except Exception as e:
+
             print(f"Prediction failed: {e}")
 
 
