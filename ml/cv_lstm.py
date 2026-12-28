@@ -10,7 +10,7 @@ from model import IntentLSTM
 from train import evaluate
 
 
-SECONDS = (2.0, 2.5, 3.0, 4.0, 6.0)
+SECONDS = (5.0,)
 MODES = ("basic", "full")
 
 SEED = 42
